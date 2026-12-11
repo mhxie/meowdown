@@ -14,10 +14,11 @@ interface SourceRange {
 const sourceKey = new PluginKey<SourceRange | null>('meowdown-wikilink-source')
 
 /**
- * Whether the selection is editing a revealed wikilink's original source.
+ * Whether the character at `pos` is in a revealed wikilink's source.
  */
-export function isEditingWikilinkSource(state: EditorState): boolean {
-  return sourceKey.getState(state) != null
+export function isEditingWikilinkSource(state: EditorState, pos: number): boolean {
+  const range = sourceKey.getState(state)
+  return range != null && pos >= range.from && pos < range.to
 }
 
 function revealSource(view: EditorView, event: MouseEvent | KeyboardEvent): boolean {
