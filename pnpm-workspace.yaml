@@ -4,8 +4,6 @@ packages:
   - website
   - packages/*
 
-dedupePeers: true
-
 strictPeerDependencies: true
 
 trustPolicy: no-downgrade

@@ -45,7 +45,32 @@ function renderView(markdown: string, props: Record<string, unknown> = {}) {
   )
 }
 
+function expectEqualLineHeights(selector: string, count: number) {
+  const blocks = view.locate(selector).elements()
+  expect(blocks).toHaveLength(count)
+  const heights = blocks.map((block) => block.getBoundingClientRect().height)
+  expect(Math.min(...heights)).toBeGreaterThan(0)
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(1)
+}
+
 describe('MarkdownView', () => {
+  it('reserves one line for each empty paragraph', async () => {
+    await renderView('First\n\n\n\nLast')
+    expectEqualLineHeights('p', 4)
+  })
+
+  it('reserves one line for each empty bullet without block padding', async () => {
+    await renderView('- First\n-\n-\n- Last')
+    view.locate('.ProseMirror').element().style.setProperty('--meowdown-block-padding', '0px')
+    expectEqualLineHeights('p', 4)
+  })
+
+  it('reserves one line at the font size of each empty heading', async () => {
+    await renderView('Before\n\n# Title\n\n#\n\n### Subtitle\n\n###')
+    expectEqualLineHeights('h1', 2)
+    expectEqualLineHeights('h3', 2)
+  })
+
   it('demotes real heading elements, including setext headings, while preserving code', async () => {
     await renderView(
       '# Title\n\n## Section\n\n### Detail\n\n#### Fourth\n\n##### Fifth\n\n###### Sixth\n\nSetext\n===\n\n```md\n# Literal\n```',

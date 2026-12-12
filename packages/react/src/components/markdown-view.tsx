@@ -1118,7 +1118,11 @@ function renderDefaultBlock(node: ProseMirrorNode, context: RenderContext): Reac
         )
       }
     }
-    const inline = renderInline(runs, context)
+    const inline = node.textContent ? (
+      renderInline(runs, context)
+    ) : (
+      <span style={{ display: 'inline-block' }} />
+    )
     return toDOM ? (
       outputSpecToReact(toDOM(node), inline, context)
     ) : (
