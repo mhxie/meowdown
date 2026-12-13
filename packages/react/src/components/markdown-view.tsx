@@ -55,7 +55,9 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
   type KeyboardEvent,
@@ -94,6 +96,7 @@ import { usePele } from '../hooks/use-pele.ts'
 import { attributesToProps } from './attributes-to-props.ts'
 import styles from './code-block-view.module.css'
 import { normalizeDOMOutputSpec, type TypedDOMOutputSpec } from './dom-output-spec.tsx'
+import { registerViewCopy, type ViewCopyTarget } from './markdown-view-clipboard.ts'
 import { MathRender } from './math-render.tsx'
 import { MermaidRender } from './mermaid-render.tsx'
 import { noteEmbedFromRuns, type NoteEmbedRenderer } from './note-embed.ts'
@@ -784,7 +787,7 @@ function CodeBlock({ code, language }: { code: string; language: string }): Reac
 function MathView(props: { formula: string; children: ReactNode }): ReactElement {
   const { formula, children } = props
   const katex = useKaTeX(true)
-  if (!katex) return <span>{formula}</span>
+  if (!katex) return <span>{children}</span>
   return (
     <span className={MATH_VIEW_CLASS}>
       <MathRender
@@ -812,6 +815,8 @@ function MathCodeBlock({ code }: { code: string }): ReactElement {
       displayMode
       className={styles.Preview}
       data-testid="code-block-math-preview"
+      data-language="math"
+      data-code={code}
       data-scroll-x
     />
   )
@@ -826,6 +831,8 @@ function MermaidCodeBlock({ code }: { code: string }): ReactElement {
       source={code}
       className={clsx(styles.Preview, styles.MermaidPreview)}
       data-testid="code-block-mermaid-preview"
+      data-language="mermaid"
+      data-code={code}
       data-scroll-x
     />
   )
@@ -950,12 +957,11 @@ function renderRuns(
  * Parse a textblock's source into runs of text sharing one mark set.
  */
 function parseInlineRuns(
-  node: ProseMirrorNode,
-  context: RenderContext,
+  text: string,
+  context: BlockContext & { referenceDefinitions: ReferenceDefinitions },
   start = 0,
-  end = node.textContent.length,
+  end = text.length,
 ): InlineRun[] {
-  const text = node.textContent
   if (!text) return []
   const chunks: readonly MarkChunk[] = inlineTextToMarkChunksWithContext(
     getMarkBuilders(),
@@ -1065,12 +1071,12 @@ function renderBlock(
     renderDefault,
     renderInline: (content = node.content) => {
       return node.isTextblock && node.type.validContent(content)
-        ? renderInline(parseInlineRuns(node.copy(content), context), context)
+        ? renderInline(parseInlineRuns(node.copy(content).textContent, context), context)
         : null
     },
     renderInlineRange: (from, to) => {
       return node.isTextblock
-        ? renderInline(parseInlineRuns(node, context, from, to), context)
+        ? renderInline(parseInlineRuns(node.textContent, context, from, to), context)
         : null
     },
   })
@@ -1100,7 +1106,7 @@ function renderDefaultBlock(node: ProseMirrorNode, context: RenderContext): Reac
 
   const toDOM = node.type.spec.toDOM
   if (node.isTextblock) {
-    const runs = parseInlineRuns(node, context)
+    const runs = parseInlineRuns(node.textContent, context)
     if (
       typeName === 'paragraph' &&
       context.interactive &&
@@ -1121,7 +1127,7 @@ function renderDefaultBlock(node: ProseMirrorNode, context: RenderContext): Reac
     const inline = node.textContent ? (
       renderInline(runs, context)
     ) : (
-      <span style={{ display: 'inline-block' }} />
+      <br className="ProseMirror-trailingBreak" />
     )
     return toDOM ? (
       outputSpecToReact(toDOM(node), inline, context)
@@ -1354,7 +1360,7 @@ export function MarkdownView({
     ],
   )
 
-  const { blocks, referenceDefinitions, definitionsKey } = useMemo(() => {
+  const { doc, blocks, referenceDefinitions, definitionsKey } = useMemo(() => {
     const doc = singleParagraph
       ? paragraphMarkdownToDoc(markdown)
       : markdownToDoc(markdown, { frontmatter })
@@ -1365,6 +1371,7 @@ export function MarkdownView({
       ? new Map([...suppliedDefinitions, ...localDefinitions])
       : localDefinitions
     return {
+      doc,
       blocks: splitBlocks(doc),
       referenceDefinitions,
       definitionsKey: definitionsSignature(referenceDefinitions),
@@ -1374,8 +1381,26 @@ export function MarkdownView({
   // The cards' events bubble, so one listener each on the root covers every card.
   const handleXPostMediaClick = interactive ? onXPostMediaClick : undefined
   const handleYouTubeVideoClick = interactive ? onYouTubeVideoClick : undefined
+  const copyTargetRef = useRef<ViewCopyTarget>({
+    schema: doc.type.schema,
+    markMode,
+    parseInline: (text) => (text ? [doc.type.schema.text(text)] : []),
+  })
+  useLayoutEffect(() => {
+    copyTargetRef.current = {
+      schema: doc.type.schema,
+      markMode,
+      parseInline: (text) => {
+        return parseInlineRuns(text, { ...context, referenceDefinitions }).map((run) => {
+          return doc.type.schema.text(run.text, run.marks)
+        })
+      },
+    }
+  }, [doc, markMode, context, referenceDefinitions])
+
   const rootRef = useCallback(
     (root: HTMLDivElement) => {
+      const unregisterCopy = registerViewCopy(root, copyTargetRef)
       if (handleXPostMediaClick) {
         root.addEventListener(X_POST_MEDIA_CLICK, handleXPostMediaClick)
       }
@@ -1383,6 +1408,7 @@ export function MarkdownView({
         root.addEventListener(YOUTUBE_VIDEO_CLICK, handleYouTubeVideoClick)
       }
       return () => {
+        unregisterCopy()
         if (handleXPostMediaClick) {
           root.removeEventListener(X_POST_MEDIA_CLICK, handleXPostMediaClick)
         }

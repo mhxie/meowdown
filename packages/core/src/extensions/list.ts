@@ -1,6 +1,4 @@
-import { isElementLike } from '@ocavue/utils'
 import {
-  defineClipboardSerializer,
   defineCommands,
   defineKeymap,
   defineNodeAttr,
@@ -19,7 +17,7 @@ import {
   type ListAttrs,
 } from '@prosekit/extensions/list'
 import { chainCommands, deleteSelection } from '@prosekit/pm/commands'
-import type { ProseMirrorNode } from '@prosekit/pm/model'
+import type { DOMOutputSpec, ProseMirrorNode } from '@prosekit/pm/model'
 import type { Command, EditorState } from '@prosekit/pm/state'
 import { Plugin } from '@prosekit/pm/state'
 import {
@@ -31,14 +29,13 @@ import {
   createToggleCollapsedCommand,
   defaultAttributesGetter,
   deleteCommand,
-  findCheckboxInListItem,
   handleListMarkerMouseDown,
   joinCollapsedListBackward,
   joinListElements,
   joinListUp,
   listToDOM,
+  normalizeTaskListElements,
   protectCollapsed,
-  unwrapListSlice,
   bulletListInputRule,
   createListInputRuleHandler,
   orderedListInputRule,
@@ -182,81 +179,12 @@ function getListClipboardAttributes(node: ProseMirrorNode): Record<string, strin
  * task `+ [ ]` copied or dragged into another editor turns into a square
  * `- [ ]`.
  */
-function defineMeowdownListSerializer(): PlainExtension {
-  return defineClipboardSerializer({
-    serializeFragmentWrapper: (serializeFragment) => {
-      return (...args) => {
-        const dom = serializeFragment(...args)
-        return normalizeElementTree(joinListElements(dom))
-      }
-    },
-    serializeNodeWrapper: (serializeNode) => {
-      return (...args) => {
-        const dom = serializeNode(...args)
-        return isElementLike(dom) ? normalizeElementTree(joinListElements(dom)) : dom
-      }
-    },
-    nodesFromSchemaWrapper: (nodesFromSchema) => {
-      return (...args) => {
-        const nodes = nodesFromSchema(...args)
-        return {
-          ...nodes,
-          list: (node) => {
-            return listToDOM({ node, nativeList: true, getAttributes: getListClipboardAttributes })
-          },
-        }
-      }
-    },
-  })
+export function listClipboardDOM(node: ProseMirrorNode): DOMOutputSpec {
+  return listToDOM({ node, nativeList: true, getAttributes: getListClipboardAttributes })
 }
 
-function normalizeElementTree<T extends Element | DocumentFragment>(node: T): T {
-  if (isElementLike(node)) {
-    normalizeTaskList(node)
-  }
-
-  for (const child of node.children) {
-    normalizeElementTree(child)
-  }
-
-  return node
-}
-
-/**
- * Modifies the DOM tree for task lists to ensure that the output HTML can be
- * parsed by rehype-remark.
- */
-function normalizeTaskList(node: Element): void {
-  if (
-    !node.classList.contains('prosemirror-flat-list') ||
-    node.getAttribute('data-list-kind') !== 'task' ||
-    node.children.length !== 2
-  ) {
-    return
-  }
-
-  const marker = node.children.item(0)
-  if (!marker || !marker.classList.contains('list-marker')) {
-    return
-  }
-
-  const checkbox = findCheckboxInListItem(marker)
-  if (!checkbox) {
-    return
-  }
-
-  const content = node.children.item(1)
-  if (!content || !content.classList.contains('list-content')) {
-    return
-  }
-
-  const textBlock = content.children.item(0)
-  if (!textBlock || !['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes(textBlock.tagName)) {
-    return
-  }
-
-  node.replaceChildren(...content.children)
-  textBlock.prepend(checkbox)
+export function normalizeClipboardLists<T extends DocumentFragment | HTMLElement>(dom: T): T {
+  return normalizeTaskListElements(joinListElements(dom))
 }
 
 // `+ ` at the start of a block wraps it into an unchecked circle checkbox task.
@@ -482,7 +410,6 @@ function defineMeowdownListPlugins(): PlainExtension {
       },
     }),
     createListRenderingPlugin(),
-    new Plugin({ props: { transformCopied: unwrapListSlice } }),
     createSafariInputMethodWorkaroundPlugin(),
   ])
 }
@@ -521,7 +448,6 @@ export function defineMeowdownList() {
     defineListSpec(),
     defineMeowdownListPlugins(),
     defineListCommands(),
-    defineMeowdownListSerializer(),
     defineListDropIndicator(),
 
     defineMeowdownListInputRules(),
