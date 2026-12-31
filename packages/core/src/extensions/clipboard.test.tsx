@@ -1,10 +1,11 @@
 import { readClipboard, writeClipboard } from '@meowdown/vitest/clipboard'
+import { returnTrue } from '@ocavue/utils'
 import { pasteHTML, pasteText } from '@prosekit/core/test'
 import type { EditorNode } from '@prosekit/pm/model'
 import { TextSelection } from '@prosekit/pm/state'
 import { formatHTML } from 'diffable-html-snapshot'
 import { describe, expect, it } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 
 import { markdownToDoc } from '../converters/md-to-pm.ts'
 import { docToMarkdown } from '../converters/pm-to-md.ts'
@@ -73,6 +74,50 @@ describe('clipboard HTML', () => {
           bold
         </strong>
         text
+      </p>
+      "
+    `)
+  })
+
+  it('serializes an image with its title and size', () => {
+    using fixture = setupFixture()
+    const html = captureClipboardHTML(
+      fixture,
+      '![cat](cat.png "Title")<!-- {"width":120,"height":80} -->',
+    )
+    expect(formatHTML(html)).toMatchInlineSnapshot(`
+      "
+      <p
+        data-md="![cat](cat.png &quot;Title&quot;)&lt;!-- {&quot;width&quot;:120,&quot;height&quot;:80} --&gt;"
+        data-meowdown
+        data-pm-slice="0 0 []"
+      >
+        <img
+          alt="cat"
+          height="80"
+          src="cat.png"
+          title="Title"
+          width="120"
+        >
+      </p>
+      "
+    `)
+  })
+
+  it('serializes a file pill as a link', () => {
+    using fixture = setupFixture({ extensionOptions: { resolveFileLink: returnTrue } })
+    const html = captureClipboardHTML(fixture, 'see [report.pdf](assets/report.pdf)')
+    expect(formatHTML(html)).toMatchInlineSnapshot(`
+      "
+      <p
+        data-md="see [report.pdf](assets/report.pdf)"
+        data-meowdown
+        data-pm-slice="0 0 []"
+      >
+        see
+        <a href="assets/report.pdf">
+          report.pdf
+        </a>
       </p>
       "
     `)
@@ -615,6 +660,112 @@ describe('plain text paste', () => {
   })
 })
 
+describe('cut', () => {
+  it('writes both clipboard flavors and removes the selection', async () => {
+    using fixture = setupPlainText('show', 'aaa <a>**bbb**<b> ccc')
+    fixture.view.focus()
+    await userEvent.cut()
+    expect(docToMarkdown(fixture.doc)).toBe('aaa  ccc\n')
+    const { html, text } = await readClipboard()
+    expect(text).toBe('**bbb**')
+    expect(html).toContain('<strong>bbb</strong>')
+  })
+
+  it('restores the text and the selection on undo', async () => {
+    using fixture = setupPlainText('show', 'aaa <a>bbb<b> ccc')
+    fixture.view.focus()
+    await userEvent.cut()
+    fixture.editor.commands.undo()
+    expect(fixture.selectionSnapshot).toBe('aaa ❰bbb❱ ccc')
+  })
+})
+
+describe('paste inside a list item', () => {
+  it('splits the item around copied partial items', async () => {
+    using fixture = setupFixture()
+    const { n } = fixture
+    fixture.set(
+      n.doc(
+        n.list({ kind: 'bullet' }, n.paragraph('o<a>ne')),
+        n.list({ kind: 'bullet' }, n.paragraph('tw<b>o')),
+      ),
+    )
+    fixture.view.focus()
+    await userEvent.copy()
+    fixture.set(n.doc(n.list({ kind: 'bullet' }, n.paragraph('it<a>em'))))
+    fixture.view.focus()
+    await userEvent.paste()
+    expect(docToMarkdown(fixture.doc)).toBe('- itne\n- twem\n')
+  })
+
+  it('replaces an empty list item with the pasted items', async () => {
+    using fixture = setupFixture()
+    const { n } = fixture
+    fixture.set(n.doc(n.list({ kind: 'bullet' }, n.paragraph('<a>'))))
+    await pastePlain(fixture, '- one\n- two')
+    expect(docToMarkdown(fixture.doc)).toBe('- one\n- two\n')
+  })
+})
+
+describe('plain text paste in a code block', () => {
+  it('keeps the lines and the Markdown source', async () => {
+    using fixture = setupFixture()
+    const { n } = fixture
+    fixture.set(n.doc(n.codeBlock('a<a>b')))
+    await pastePlain(fixture, '# one\n\n- two')
+    expect(docToMarkdown(fixture.doc)).toBe('```\na# one\n\n- twob\n```\n')
+  })
+})
+
+describe('text drop', () => {
+  const pmRoot = page.locate('.ProseMirror')
+  const source = page.getByTestId('drag-source')
+
+  // A draggable element outside the editor whose drag carries only `text`.
+  function createDragSource(text: string): HTMLElement {
+    const element = document.createElement('div')
+    element.draggable = true
+    element.dataset.testid = 'drag-source'
+    element.textContent = 'drag me'
+    element.addEventListener('dragstart', (event) => {
+      event.dataTransfer?.setData('text/plain', text)
+    })
+    document.body.prepend(element)
+    return element
+  }
+
+  async function dropText(fixture: Fixture, text: string, pos: number): Promise<string> {
+    const element = createDragSource(text)
+    try {
+      const { left, top } = fixture.view.dom.getBoundingClientRect()
+      const target = fixture.view.coordsAtPos(pos)
+      await userEvent.dragAndDrop(source, pmRoot, {
+        targetPosition: { x: target.left - left + 1, y: (target.top + target.bottom) / 2 - top },
+      })
+    } finally {
+      element.remove()
+    }
+    return docToMarkdown(fixture.doc)
+  }
+
+  it('inserts inline text at the drop position', async () => {
+    using fixture = setupPlainText('show', 'one three')
+    expect(await dropText(fixture, 'two ', 5)).toBe('one two three\n')
+  })
+
+  it('parses dropped Markdown blocks', async () => {
+    using fixture = setupPlainText('show', 'before\n\nafter')
+    expect(await dropText(fixture, '# Title\n\n- item', 9)).toBe(
+      'before\n\n# Title\n\n- item\n\nafter\n',
+    )
+  })
+
+  it('keeps dropped Markdown as text in a code block', async () => {
+    using fixture = setupPlainText('show', '```\nab\n```')
+    expect(await dropText(fixture, '# one\n- two', 2)).toBe('```\na# one\n- twob\n```\n')
+  })
+})
+
 describe('plain text paste with shift', () => {
   // `pasteText` sets ProseMirror's plain-text flag, the same path a
   // Shift-paste takes: every newline run becomes a paragraph break.
@@ -1040,6 +1191,19 @@ describe('plain text copy block layout', () => {
     ).toBe('| a | b |\n| --- | --- |\n| c | d |')
   })
 
+  it('copies a selection across body cells as lines', () => {
+    expect(
+      copySelectionText('focus', (n) => {
+        return n.doc(
+          n.table(
+            n.tableRow(n.tableHeaderCell(n.paragraph('a')), n.tableHeaderCell(n.paragraph('b'))),
+            n.tableRow(n.tableCell(n.paragraph('c<a>c')), n.tableCell(n.paragraph('d<b>d'))),
+          ),
+        )
+      }),
+    ).toBe('c\nd')
+  })
+
   it('keeps flat-list selection unwrapping', () => {
     expect(
       copySelectionText('focus', (n) => {
@@ -1281,5 +1445,27 @@ describe('headingClipboardDOM', () => {
       </h2>
       "
     `)
+  })
+})
+
+describe('the caret after a pasted table', () => {
+  const TABLE = '| a | b |\n| --- | --- |\n| 1 | 2 |'
+
+  it('goes to the last cell when no text follows', async () => {
+    using fixture = setupFixture()
+    const { n } = fixture
+    fixture.set(n.doc(n.paragraph('<a>')))
+    await pastePlain(fixture, TABLE)
+    await userEvent.keyboard('X')
+    expect(docToMarkdown(fixture.doc)).toBe('| a | b |\n| --- | --- |\n| 1 | 2X |\n')
+  })
+
+  it('stays at the end of a pasted paragraph', async () => {
+    using fixture = setupFixture()
+    const { n } = fixture
+    fixture.set(n.doc(n.paragraph('<a>')))
+    await pastePlain(fixture, `${TABLE}\n\nend`)
+    await userEvent.keyboard('X')
+    expect(docToMarkdown(fixture.doc)).toBe(`${TABLE}\n\nendX\n`)
   })
 })
